@@ -8,6 +8,7 @@
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include "vi_guest_rect.h"
+#include "vi_guest_fs.h"
 #include <dxgi1_4.h>
 #include <array>
 #include <cstdio>
@@ -76,10 +77,9 @@ struct RectanglePipeline {
     Com<ID3D12Resource> buffer;
     D3D12_VERTEX_BUFFER_VIEW vertices{};
 
-    explicit RectanglePipeline(ID3D12Device* device) {
+    explicit RectanglePipeline(ID3D12Device* device, const std::uint8_t* packet, std::size_t count) {
         vi::HostTriangles triangle_list{};
-        if (!vi::decode_guest_rect(vi::center_rect_packet.data(), vi::center_rect_packet.size(),
-                                   triangle_list))
+        if (!vi::decode_guest_rect(packet, count, triangle_list))
             throw Failure{"Decode synthetic rectangle", E_FAIL};
 
         D3D12_ROOT_PARAMETER color{};
@@ -249,9 +249,9 @@ D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type) {
     return h;
 }
 
-int self_test() {
+int self_test(const std::uint8_t* packet, std::size_t size) {
     Gpu gpu(true);
-    RectanglePipeline rectangle(gpu.device.p);
+    RectanglePipeline rectangle(gpu.device.p, packet, size);
     Com<ID3D12Resource> target;
     Com<ID3D12Resource> readback;
     Com<ID3D12DescriptorHeap> heap;
@@ -350,9 +350,19 @@ LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(window, msg, w, l);
 }
 
+int package_test(const wchar_t* root) {
+    vi::GuestFs fs;
+    DWORD result = fs.open(root);
+    if (result != ERROR_SUCCESS) throw Failure{"Open fixture package", HRESULT_FROM_WIN32(result)};
+    std::vector<unsigned char> data;
+    result = fs.read(L"G:\\rect.vi", vi::rect_packet_size, data);
+    if (result != ERROR_SUCCESS) throw Failure{"Read G: fixture packet", HRESULT_FROM_WIN32(result)};
+    return self_test(data.data(), data.size());
+}
+
 int window_test(bool warp) {
     Gpu gpu(warp);
-    RectanglePipeline rectangle(gpu.device.p);
+    RectanglePipeline rectangle(gpu.device.p, vi::center_rect_packet.data(), vi::center_rect_packet.size());
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls{};
     cls.hInstance = instance;
@@ -420,8 +430,11 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 1) return window_test(false);
         if (argc == 2 && std::wcscmp(argv[1], L"--warp") == 0) return window_test(true);
-        if (argc == 2 && std::wcscmp(argv[1], L"--self-test") == 0) return self_test();
-        std::fputs("usage: vi-demo [--warp | --self-test]\n", stderr);
+        if (argc == 2 && std::wcscmp(argv[1], L"--self-test") == 0)
+            return self_test(vi::center_rect_packet.data(), vi::center_rect_packet.size());
+        if (argc == 3 && std::wcscmp(argv[1], L"--package-test") == 0)
+            return package_test(argv[2]);
+        std::fputs("usage: vi-demo [--warp | --self-test | --package-test <fixture-folder>]\n", stderr);
         return 2;
     } catch (const Failure& error) {
         std::fprintf(stderr, "%s failed (0x%08lx)\n", error.operation,
