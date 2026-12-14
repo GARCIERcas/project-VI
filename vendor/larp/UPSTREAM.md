@@ -43,3 +43,21 @@ loader and image preparation did not pass the verbatim-import gate:
 the title DLL paths and cache staging are not sufficiently confined,
 and stock preparation clears an integrity flag. No game files, original
 executables, prebuilt Larp binary, GPU SDK or cache was included.
+
+## Exact copy: console texture layout
+
+`crates/larp-formats/src/texture.rs` is unchanged from the same pinned
+snapshot. Reviewed manually: lines 1–520 (layout and allocation math),
+521–904 (offsets, copies and formats). The upstream module includes the
+AMD addrlib copyright and MIT permission notice, retained in place
+alongside this repository's GPL-3.0-or-later terms.
+
+Project VI exposes this module only through `vi-texture`, a separate,
+CPU-only wrapper, and does not expose mutable layout data or use upstream
+copy routines. The wrapper only handles bounded 2D RGBA8 surfaces with
+one mip and one sample, for linear and two non-XOR 256-byte tiling modes.
+The exact upstream file includes additional logic which the wrapper does
+not call. In particular, upstream linear MSAA is not valid for this use:
+the linear size calculation does not account for sampling. This is
+synthetic coverage of texture memory layout, not a graphics API adapter
+and not evidence of in-game texture rendering.

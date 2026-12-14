@@ -86,3 +86,7 @@ version = "0.1.0"
 dependencies = [
  "larp-pe",
 ]
+
+[[package]]
+name = "vi-texture"
+version = "0.1.0"
