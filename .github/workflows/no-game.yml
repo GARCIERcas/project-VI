@@ -1,0 +1,34 @@
+name: No-game Windows smoke
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch this commit without credentials
+        run: |
+          git init .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git fetch --no-tags --depth=1 "https://github.com/${env:GITHUB_REPOSITORY}.git" $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach FETCH_HEAD
+          exit $LASTEXITCODE
+      - name: Build and verify offscreen pixels on Windows
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $install) { throw 'MSVC was not found' }
+          $vars = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
+          cmd.exe /d /c ('call "{0}" && call build-demo.cmd && build\vi-demo.exe --self-test' -f $vars)
+          exit $LASTEXITCODE

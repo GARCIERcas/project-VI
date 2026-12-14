@@ -1,0 +1,314 @@
+/*
+ * Project VI no-game smoke test. Uses only Windows, DXGI and D3D12.
+ * No game files, shaders, third-party libraries or network access.
+ */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
+namespace {
+struct Failure {
+    const char* operation;
+    HRESULT code;
+};
+
+void check(HRESULT hr, const char* operation) {
+    if (FAILED(hr)) throw Failure{operation, hr};
+}
+
+void check_win(bool ok, const char* operation) {
+    if (!ok) {
+        const DWORD code = GetLastError();
+        throw Failure{operation, code ? HRESULT_FROM_WIN32(code) : E_FAIL};
+    }
+}
+
+template<class T> struct Com {
+    T* p = nullptr;
+    Com() = default;
+    Com(const Com&) = delete;
+    Com& operator=(const Com&) = delete;
+    ~Com() { if (p) p->Release(); }
+    T* operator->() const { return p; }
+    T** put() { return &p; } // Only used on empty outputs.
+};
+
+struct Event {
+    HANDLE value = nullptr;
+    ~Event() { if (value) CloseHandle(value); }
+};
+
+constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr std::array<float, 4> black = {0, 0, 0, 1};
+constexpr std::array<float, 4> cyan = {0, 1, 1, 1};
+constexpr std::array<float, 4> orange = {1, 0.5f, 0, 1};
+
+struct Gpu {
+    Com<IDXGIFactory4> factory;
+    Com<ID3D12Device> device;
+    Com<ID3D12CommandQueue> queue;
+    Com<ID3D12CommandAllocator> allocator;
+    Com<ID3D12GraphicsCommandList> list;
+    Com<ID3D12Fence> fence;
+    Event event;
+    UINT64 serial = 0;
+
+    explicit Gpu(bool warp) {
+        check(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.put())), "CreateDXGIFactory2");
+        if (warp) {
+            Com<IDXGIAdapter> adapter;
+            check(factory->EnumWarpAdapter(IID_PPV_ARGS(adapter.put())), "EnumWarpAdapter");
+            check(D3D12CreateDevice(adapter.p, D3D_FEATURE_LEVEL_11_0,
+                                    IID_PPV_ARGS(device.put())), "D3D12CreateDevice (WARP)");
+        } else {
+            check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0,
+                                    IID_PPV_ARGS(device.put())), "D3D12CreateDevice (use --warp if needed)");
+        }
+        D3D12_COMMAND_QUEUE_DESC q{};
+        q.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        check(device->CreateCommandQueue(&q, IID_PPV_ARGS(queue.put())), "CreateCommandQueue");
+        check(device->CreateCommandAllocator(q.Type, IID_PPV_ARGS(allocator.put())), "CreateCommandAllocator");
+        check(device->CreateCommandList(0, q.Type, allocator.p, nullptr,
+                                        IID_PPV_ARGS(list.put())), "CreateCommandList");
+        check(list->Close(), "Close initial command list");
+        check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put())), "CreateFence");
+        event.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        check_win(event.value != nullptr, "CreateEventW");
+    }
+
+    void begin() {
+        check(allocator->Reset(), "Reset command allocator");
+        check(list->Reset(allocator.p, nullptr), "Reset command list");
+    }
+
+    void barrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = resource;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = before;
+        b.Transition.StateAfter = after;
+        list->ResourceBarrier(1, &b);
+    }
+
+    void draw(D3D12_CPU_DESCRIPTOR_HANDLE view, LONG width, LONG height, bool alternate) {
+        const D3D12_RECT rect{width / 4, height / 4, 3 * width / 4, 3 * height / 4};
+        list->ClearRenderTargetView(view, black.data(), 0, nullptr);
+        list->ClearRenderTargetView(view, (alternate ? orange : cyan).data(), 1, &rect);
+    }
+
+    void submit() {
+        check(list->Close(), "Close command list");
+        ID3D12CommandList* batch[]{list.p};
+        queue->ExecuteCommandLists(1, batch);
+    }
+
+    void wait() {
+        check(queue->Signal(fence.p, ++serial), "Signal fence");
+        check(fence->SetEventOnCompletion(serial, event.value), "SetEventOnCompletion");
+        const auto status = WaitForSingleObject(event.value, 10000);
+        if (status == WAIT_TIMEOUT) throw Failure{"Wait for GPU (10 seconds)", HRESULT_FROM_WIN32(WAIT_TIMEOUT)};
+        check_win(status == WAIT_OBJECT_0, "WaitForSingleObject");
+        check(device->GetDeviceRemovedReason(), "Device removed");
+    }
+
+    void views(Com<ID3D12DescriptorHeap>& heap, UINT count) {
+        D3D12_DESCRIPTOR_HEAP_DESC desc{};
+        desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        desc.NumDescriptors = count;
+        check(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(heap.put())), "CreateDescriptorHeap");
+    }
+};
+
+D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type) {
+    D3D12_HEAP_PROPERTIES h{};
+    h.Type = type;
+    h.CreationNodeMask = 1;
+    h.VisibleNodeMask = 1;
+    return h;
+}
+
+int self_test() {
+    Gpu gpu(true);
+    Com<ID3D12Resource> target;
+    Com<ID3D12Resource> readback;
+    Com<ID3D12DescriptorHeap> heap;
+    constexpr UINT edge = 8;
+    D3D12_RESOURCE_DESC tex{};
+    tex.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    tex.Width = tex.Height = edge;
+    tex.DepthOrArraySize = tex.MipLevels = 1;
+    tex.Format = format;
+    tex.SampleDesc.Count = 1;
+    tex.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    const auto local = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+    check(gpu.device->CreateCommittedResource(&local, D3D12_HEAP_FLAG_NONE, &tex,
+          D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(target.put())), "Create test texture");
+
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    UINT64 bytes = 0;
+    gpu.device->GetCopyableFootprints(&tex, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
+    const UINT64 inside_offset = layout.Offset + 3ull * layout.Footprint.RowPitch + 12;
+    if (bytes > 65536 || layout.Offset > bytes || inside_offset < layout.Offset ||
+        inside_offset > bytes || bytes - inside_offset < 4)
+        throw Failure{"Validate readback layout", E_FAIL};
+
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = bytes;
+    buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    const auto cpu = heap_properties(D3D12_HEAP_TYPE_READBACK);
+    check(gpu.device->CreateCommittedResource(&cpu, D3D12_HEAP_FLAG_NONE, &buffer,
+          D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(readback.put())), "Create readback buffer");
+
+    gpu.views(heap, 1);
+    const auto view = heap->GetCPUDescriptorHandleForHeapStart();
+    gpu.device->CreateRenderTargetView(target.p, nullptr, view);
+    D3D12_TEXTURE_COPY_LOCATION from{};
+    from.pResource = target.p;
+    from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION to{};
+    to.pResource = readback.p;
+    to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    to.PlacedFootprint = layout;
+
+    for (bool alternate : {false, true}) {
+        gpu.begin();
+        gpu.draw(view, edge, edge, alternate);
+        gpu.barrier(target.p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        gpu.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        gpu.barrier(target.p, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        gpu.submit();
+        gpu.wait();
+
+        const D3D12_RANGE read{0, static_cast<SIZE_T>(bytes)};
+        void* mapped = nullptr;
+        check(readback->Map(0, &read, &mapped), "Map readback buffer");
+        const auto* pixels = static_cast<const unsigned char*>(mapped);
+        const std::array<unsigned char, 4> outside{0, 0, 0, 255};
+        const auto* in = pixels + inside_offset;
+        const bool right = std::memcmp(pixels + layout.Offset, outside.data(), outside.size()) == 0 &&
+            in[3] == 255 && (alternate ? (in[0] == 255 && in[1] >= 127 && in[1] <= 128 && in[2] == 0)
+                                        : (in[0] == 0 && in[1] == 255 && in[2] == 255));
+        const D3D12_RANGE no_write{0, 0};
+        readback->Unmap(0, &no_write);
+        if (!right) throw Failure{"Compare background and center pixels", E_FAIL};
+    }
+    std::puts("PASS: D3D12 WARP rendered both states; background and center pixels verified");
+    return 0;
+}
+
+constexpr LONG width = 640, height = 360;
+bool redraw = true, state = false;
+
+LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_KEYDOWN && w == VK_ESCAPE) {
+        DestroyWindow(window);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && w == VK_SPACE && (static_cast<ULONG_PTR>(l) & (1ull << 30)) == 0) {
+        state = !state;
+        redraw = true;
+        return 0;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        BeginPaint(window, &ps);
+        EndPaint(window, &ps);
+        redraw = true;
+        return 0;
+    }
+    if (msg == WM_SIZE) redraw = true;
+    if (msg == WM_DESTROY) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(window, msg, w, l);
+}
+
+int window_test(bool warp) {
+    Gpu gpu(warp);
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW cls{};
+    cls.hInstance = instance;
+    cls.lpszClassName = L"ProjectVI-D3D12-demo";
+    cls.lpfnWndProc = window_proc;
+    cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    check_win(RegisterClassW(&cls) != 0, "RegisterClassW");
+    constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT rect{0, 0, width, height};
+    check_win(AdjustWindowRect(&rect, style, FALSE) != 0, "AdjustWindowRect");
+    HWND window = CreateWindowExW(0, cls.lpszClassName, L"Project VI | Space: color | Esc: exit",
+                                  style, CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
+                                  rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
+    check_win(window != nullptr, "CreateWindowExW");
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    Com<IDXGISwapChain1> first;
+    Com<IDXGISwapChain3> swap;
+    check(gpu.factory->CreateSwapChainForHwnd(gpu.queue.p, window, &desc, nullptr,
+                                             nullptr, first.put()), "CreateSwapChainForHwnd");
+    check(first->QueryInterface(IID_PPV_ARGS(swap.put())), "Query IDXGISwapChain3");
+    check(gpu.factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "Disable Alt+Enter");
+    Com<ID3D12DescriptorHeap> heap;
+    gpu.views(heap, desc.BufferCount);
+    std::array<Com<ID3D12Resource>, 2> targets;
+    auto view = heap->GetCPUDescriptorHandleForHeapStart();
+    const UINT stride = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 2> handles{};
+    for (UINT i = 0; i < targets.size(); ++i) {
+        check(swap->GetBuffer(i, IID_PPV_ARGS(targets[i].put())), "Get swap-chain buffer");
+        handles[i] = view;
+        gpu.device->CreateRenderTargetView(targets[i].p, nullptr, view);
+        view.ptr += stride;
+    }
+    ShowWindow(window, SW_SHOWNORMAL);
+    MSG message{};
+    for (;;) {
+        const BOOL status = GetMessageW(&message, nullptr, 0, 0);
+        check_win(status != -1, "GetMessageW");
+        if (status == 0) return 0;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+        if (!redraw || !IsWindow(window) || IsIconic(window)) continue;
+        redraw = false;
+        const UINT i = swap->GetCurrentBackBufferIndex();
+        if (i >= targets.size()) throw Failure{"Swap-chain buffer index", E_FAIL};
+        gpu.begin();
+        gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        gpu.draw(handles[i], width, height, state);
+        gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        gpu.submit();
+        check(swap->Present(1, 0), "Present");
+        gpu.wait();
+    }
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        if (argc == 1) return window_test(false);
+        if (argc == 2 && std::wcscmp(argv[1], L"--warp") == 0) return window_test(true);
+        if (argc == 2 && std::wcscmp(argv[1], L"--self-test") == 0) return self_test();
+        std::fputs("usage: vi-demo [--warp | --self-test]\n", stderr);
+        return 2;
+    } catch (const Failure& error) {
+        std::fprintf(stderr, "%s failed (0x%08lx)\n", error.operation,
+                     static_cast<unsigned long>(static_cast<DWORD>(error.code)));
+        return 1;
+    }
+}
