@@ -6,6 +6,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
+#include <d3dcompiler.h>
+#include "vi_guest_rect.h"
 #include <dxgi1_4.h>
 #include <array>
 #include <cstdio>
@@ -44,10 +46,129 @@ struct Event {
     ~Event() { if (value) CloseHandle(value); }
 };
 
+D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type);
+
 constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr std::array<float, 4> black = {0, 0, 0, 1};
 constexpr std::array<float, 4> cyan = {0, 1, 1, 1};
 constexpr std::array<float, 4> orange = {1, 0.5f, 0, 1};
+
+// Synthetic rectangle only. No proprietary shaders or Xbox binary ABI.
+constexpr char shader[] = R"hlsl(
+cbuffer Tint : register(b0) { float4 color; }
+float4 vs(float2 xy : POSITION) : SV_Position { return float4(xy, 0, 1); }
+float4 ps() : SV_Target { return color; }
+)hlsl";
+
+void shader_stage(const char* entry, const char* target, Com<ID3DBlob>& compiled) {
+    Com<ID3DBlob> errors;
+    const auto hr = D3DCompile(shader, sizeof shader - 1, nullptr, nullptr, nullptr,
+                               entry, target, D3DCOMPILE_ENABLE_STRICTNESS, 0,
+                               compiled.put(), errors.put());
+    if (FAILED(hr) && errors.p)
+        std::fwrite(errors->GetBufferPointer(), 1, errors->GetBufferSize(), stderr);
+    check(hr, "Compile Project VI test shader");
+}
+
+struct RectanglePipeline {
+    Com<ID3D12RootSignature> root;
+    Com<ID3D12PipelineState> state;
+    Com<ID3D12Resource> buffer;
+    D3D12_VERTEX_BUFFER_VIEW vertices{};
+
+    explicit RectanglePipeline(ID3D12Device* device) {
+        vi::HostTriangles triangle_list{};
+        if (!vi::decode_guest_rect(vi::center_rect_packet.data(), vi::center_rect_packet.size(),
+                                   triangle_list))
+            throw Failure{"Decode synthetic rectangle", E_FAIL};
+
+        D3D12_ROOT_PARAMETER color{};
+        color.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        color.Constants.Num32BitValues = 4;
+        color.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC signature{};
+        signature.NumParameters = 1;
+        signature.pParameters = &color;
+        signature.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+        Com<ID3DBlob> serialized;
+        Com<ID3DBlob> errors;
+        check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1,
+              serialized.put(), errors.put()), "Serialize rectangle root signature");
+        check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+              IID_PPV_ARGS(root.put())), "Create rectangle root signature");
+
+        Com<ID3DBlob> vs, ps;
+        shader_stage("vs", "vs_5_0", vs);
+        shader_stage("ps", "ps_5_0", ps);
+        const D3D12_INPUT_ELEMENT_DESC pos{
+            "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0,
+            D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0
+        };
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature = root.p;
+        desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+        desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+        desc.InputLayout = {&pos, 1};
+        desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        desc.RasterizerState.DepthClipEnable = TRUE;
+        const D3D12_RENDER_TARGET_BLEND_DESC no_blend{FALSE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ZERO,
+            D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+            D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL};
+        for (auto& target : desc.BlendState.RenderTarget) target = no_blend;
+        desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        const D3D12_DEPTH_STENCILOP_DESC no_stencil{
+            D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP,
+            D3D12_COMPARISON_FUNC_ALWAYS
+        };
+        desc.DepthStencilState.FrontFace = no_stencil;
+        desc.DepthStencilState.BackFace = no_stencil;
+        desc.SampleMask = UINT_MAX;
+        desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        desc.NumRenderTargets = 1;
+        desc.RTVFormats[0] = format;
+        desc.SampleDesc.Count = 1;
+        check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(state.put())),
+              "Create rectangle pipeline");
+
+        D3D12_RESOURCE_DESC vertex_desc{};
+        vertex_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        vertex_desc.Width = sizeof(triangle_list);
+        vertex_desc.Height = vertex_desc.DepthOrArraySize = vertex_desc.MipLevels = 1;
+        vertex_desc.SampleDesc.Count = 1;
+        vertex_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        const auto upload = heap_properties(D3D12_HEAP_TYPE_UPLOAD);
+        check(device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &vertex_desc,
+              D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(buffer.put())),
+              "Create rectangle vertex buffer");
+        static_assert(sizeof(vi::VertexXY) == 2 * sizeof(float));
+        void* mapped = nullptr;
+        const D3D12_RANGE no_read{0, 0};
+        check(buffer->Map(0, &no_read, &mapped), "Map rectangle vertex buffer");
+        std::memcpy(mapped, triangle_list.data(), sizeof(triangle_list));
+        const D3D12_RANGE written{0, sizeof(triangle_list)};
+        buffer->Unmap(0, &written);
+        vertices = {buffer->GetGPUVirtualAddress(), sizeof(triangle_list), sizeof(vi::VertexXY)};
+    }
+
+    void draw(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE view,
+              LONG width, LONG height, bool alternate) const {
+        const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width),
+                                    static_cast<float>(height), 0, 1};
+        const D3D12_RECT scissor{0, 0, width, height};
+        list->ClearRenderTargetView(view, black.data(), 0, nullptr);
+        list->SetGraphicsRootSignature(root.p);
+        list->SetPipelineState(state.p);
+        list->SetGraphicsRoot32BitConstants(0, 4, (alternate ? orange : cyan).data(), 0);
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->OMSetRenderTargets(1, &view, FALSE, nullptr);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list->IASetVertexBuffers(0, 1, &vertices);
+        list->DrawInstanced(6, 1, 0, 0);
+    }
+};
 
 struct Gpu {
     Com<IDXGIFactory4> factory;
@@ -97,12 +218,6 @@ struct Gpu {
         list->ResourceBarrier(1, &b);
     }
 
-    void draw(D3D12_CPU_DESCRIPTOR_HANDLE view, LONG width, LONG height, bool alternate) {
-        const D3D12_RECT rect{width / 4, height / 4, 3 * width / 4, 3 * height / 4};
-        list->ClearRenderTargetView(view, black.data(), 0, nullptr);
-        list->ClearRenderTargetView(view, (alternate ? orange : cyan).data(), 1, &rect);
-    }
-
     void submit() {
         check(list->Close(), "Close command list");
         ID3D12CommandList* batch[]{list.p};
@@ -136,6 +251,7 @@ D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type) {
 
 int self_test() {
     Gpu gpu(true);
+    RectanglePipeline rectangle(gpu.device.p);
     Com<ID3D12Resource> target;
     Com<ID3D12Resource> readback;
     Com<ID3D12DescriptorHeap> heap;
@@ -182,7 +298,7 @@ int self_test() {
 
     for (bool alternate : {false, true}) {
         gpu.begin();
-        gpu.draw(view, edge, edge, alternate);
+        rectangle.draw(gpu.list.p, view, edge, edge, alternate);
         gpu.barrier(target.p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         gpu.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         gpu.barrier(target.p, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -202,7 +318,7 @@ int self_test() {
         readback->Unmap(0, &no_write);
         if (!right) throw Failure{"Compare background and center pixels", E_FAIL};
     }
-    std::puts("PASS: D3D12 WARP rendered both states; background and center pixels verified");
+    std::puts("PASS: D3D12 WARP drew the synthetic rectangle in both states; pixels verified");
     return 0;
 }
 
@@ -236,6 +352,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM w, LPARAM l) {
 
 int window_test(bool warp) {
     Gpu gpu(warp);
+    RectanglePipeline rectangle(gpu.device.p);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls{};
     cls.hInstance = instance;
@@ -290,7 +407,7 @@ int window_test(bool warp) {
         if (i >= targets.size()) throw Failure{"Swap-chain buffer index", E_FAIL};
         gpu.begin();
         gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        gpu.draw(handles[i], width, height, state);
+        rectangle.draw(gpu.list.p, handles[i], width, height, state);
         gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         gpu.submit();
         check(swap->Present(1, 0), "Present");
