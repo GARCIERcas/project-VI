@@ -19,9 +19,13 @@ Source and manifest reviewed line by line:
 - `crates/larp-pe/src/layout.rs`: 1–98
 - `crates/larp-pe/src/image.rs`: 1–402
 - `crates/larp-pe/src/implib.rs`: 1–66
+- `crates/larp-loader/src/resolve.rs`: 1–33 (только неизменённый интерфейс)
 
 The enclosing `Cargo.toml`, reduced `Cargo.lock`, and the example adapter
 are Project VI integration files, not claimed as verbatim copies.
+Project VI separately adds the `vi-bind` all-or-nothing planning adapter.
+The imported resolver contract describes a stub for `Missing`; Project VI
+does not import or use that stub. The stock native loader remains excluded.
 The reduced lock keeps the relevant upstream dependency versions and
 registry checksums. Registry dependencies were not included in the
 line-by-line source review.
