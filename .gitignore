@@ -1,0 +1,6 @@
+/build/
+/vi-probe
+/vi-probe.exe
+/*.obj
+/imports.txt
+__pycache__/
