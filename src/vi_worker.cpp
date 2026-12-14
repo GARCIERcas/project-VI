@@ -21,8 +21,13 @@
 namespace {
 constexpr wchar_t kChild[] = L"--vi-internal-self-test";
 constexpr wchar_t kWaitChild[] = L"--vi-internal-timeout-test";
+constexpr wchar_t kFailChild[] = L"--vi-internal-start-failure";
 constexpr DWORD kChildPass = 73;
+constexpr DWORD kStartRejected = 78;
 constexpr DWORD kTimedOut = 124;
+enum class Scenario { Success, Timeout, StartFailure, OsRefusal };
+static_assert(kChildPass != kStartRejected && kChildPass != kTimedOut &&
+              kStartRejected != kTimedOut);
 
 struct Handle {
     HANDLE value;
@@ -38,7 +43,8 @@ int win_error(const char* operation, DWORD code) {
     return 1;
 }
 
-int launch_self(bool check_timeout) {
+int launch_self(Scenario scenario) {
+    const bool check_timeout = scenario == Scenario::Timeout;
     wchar_t image[32768];
     const DWORD length = GetModuleFileNameW(nullptr, image,
         static_cast<DWORD>(sizeof(image) / sizeof(*image)));
@@ -60,17 +66,42 @@ int launch_self(bool check_timeout) {
     std::wstring command = L"\"";
     command.append(image, length);
     command += L"\" ";
-    command += check_timeout ? kWaitChild : kChild;
+    switch (scenario) {
+        case Scenario::OsRefusal:
+        case Scenario::Success: command += kChild; break;
+        case Scenario::Timeout: command += kWaitChild; break;
+        case Scenario::StartFailure: command += kFailChild; break;
+    }
     wchar_t environment[2] = {};
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
+    const bool os_refusal = scenario == Scenario::OsRefusal;
+    // The documented flag conflict requests no foreign executable. If a
+    // platform unexpectedly permits it, the fixed own child stays suspended.
+    const DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
+        (os_refusal ? (CREATE_NEW_CONSOLE | DETACHED_PROCESS) : CREATE_NO_WINDOW);
     if (!CreateProcessW(image, command.data(), nullptr, nullptr, FALSE,
-                        CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                        environment, nullptr, &startup, &process))
-        return win_error("CreateProcessW", GetLastError());
+                        flags, environment, nullptr, &startup, &process)) {
+        const DWORD error = GetLastError();
+        if (os_refusal && error == ERROR_INVALID_PARAMETER) {
+            std::puts("PASS: Win32 rejected process creation (87).");
+            return 0;
+        }
+        return win_error("CreateProcessW", error);
+    }
     Handle child(process.hProcess);
     Handle thread(process.hThread);
+    if (os_refusal) {
+        if (!TerminateProcess(child.value, 1))
+            return win_error("TerminateProcess", GetLastError());
+        if (WaitForSingleObject(child.value, 5000) != WAIT_OBJECT_0) {
+            std::fputs("Unexpected suspended child did not confirm exit.\n", stderr);
+            return 1;
+        }
+        std::fputs("CreateProcessW unexpectedly accepted conflicting flags.\n", stderr);
+        return 1;
+    }
     if (!AssignProcessToJobObject(job.value, child.value)) {
         const DWORD error = GetLastError();
         // The uncontained child has not been resumed.
@@ -103,12 +134,16 @@ int launch_self(bool check_timeout) {
     DWORD exit_code = 0;
     if (!GetExitCodeProcess(child.value, &exit_code))
         return win_error("GetExitCodeProcess", GetLastError());
-    if (check_timeout || exit_code != kChildPass) {
+    const DWORD expected = scenario == Scenario::StartFailure ? kStartRejected : kChildPass;
+    if (check_timeout || exit_code != expected) {
         std::fprintf(stderr, "Unexpected fixture exit: %lu\n",
                      static_cast<unsigned long>(exit_code));
         return 1;
     }
-    std::puts("PASS: native x64 self-test exited with the expected status.");
+    if (scenario == Scenario::StartFailure)
+        std::puts("PASS: self-test startup failure was rejected.");
+    else
+        std::puts("PASS: native x64 self-test exited with the expected status.");
     return 0;
 }
 }  // namespace
@@ -116,13 +151,20 @@ int launch_self(bool check_timeout) {
 int wmain(int argc, wchar_t** argv) {
     // These fixture modes never touch application data or launch other programs.
     if (argc == 2 && std::wcscmp(argv[1], kChild) == 0) return kChildPass;
+    // Simulates the child refusing its own startup, not a CreateProcess error.
+    // This exit is distinct from a successful child or a parent-enforced timeout.
+    if (argc == 2 && std::wcscmp(argv[1], kFailChild) == 0) return kStartRejected;
     if (argc == 2 && std::wcscmp(argv[1], kWaitChild) == 0) {
         Sleep(10000);
         return kChildPass;
     }
-    if (argc == 1) return launch_self(false);
+    if (argc == 1) return launch_self(Scenario::Success);
     if (argc == 2 && std::wcscmp(argv[1], L"--check-timeout") == 0)
-        return launch_self(true);
-    std::fputs("Usage: vi-worker.exe [--check-timeout]\n", stderr);
+        return launch_self(Scenario::Timeout);
+    if (argc == 2 && std::wcscmp(argv[1], L"--check-start-failure") == 0)
+        return launch_self(Scenario::StartFailure);
+    if (argc == 2 && std::wcscmp(argv[1], L"--check-os-refusal") == 0)
+        return launch_self(Scenario::OsRefusal);
+    std::fputs("Usage: vi-worker.exe [--check-timeout | --check-start-failure | --check-os-refusal]\n", stderr);
     return 2;
 }
