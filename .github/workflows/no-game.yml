@@ -30,7 +30,7 @@ jobs:
           $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if ($LASTEXITCODE -ne 0 -or -not $install) { throw 'MSVC was not found' }
           $vars = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
-          cmd.exe /d /c ('call "{0}" && call build-runtime-tests.cmd && call build-demo.cmd && build\vi-demo.exe --self-test' -f $vars)
+          cmd.exe /d /c ('call "{0}" && call build-runtime-tests.cmd --require-hard-links && call build-demo.cmd && build\vi-demo.exe --self-test' -f $vars)
           exit $LASTEXITCODE
       - name: Verify own worker outcomes and synthetic package pixels
         run: python tests/test_worker_demo.py
