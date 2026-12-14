@@ -48,4 +48,34 @@ int main() {
     auto degenerate = p;
     std::copy_n(p.begin() + 4, 8, degenerate.begin() + 12);
     rejects(degenerate.data(), degenerate.size());
+
+    vi::RectDrawList draws{};
+    const auto& stream = vi::rect_stream_overdraw;
+    assert(vi::decode_rect_stream(stream.data(), stream.size(), draws));
+    assert(draws.count == 3 && draws.draws[0] == vi::RectColor::cyan &&
+           draws.draws[1] == vi::RectColor::cyan && draws.draws[2] == vi::RectColor::orange);
+    const auto snapshot = draws;
+    const auto reject_stream = [&](const std::uint8_t* bytes, std::size_t len) {
+        assert(!vi::decode_rect_stream(bytes, len, draws));
+        assert(draws.count == snapshot.count && draws.draws == snapshot.draws);
+    };
+    reject_stream(nullptr, stream.size());
+    for (std::size_t n = 0; n < stream.size(); ++n) reject_stream(stream.data(), n);
+    std::array<std::uint8_t, vi::rect_stream_overdraw.size() + 1> trailing_stream{};
+    std::copy(stream.begin(), stream.end(), trailing_stream.begin());
+    reject_stream(trailing_stream.data(), trailing_stream.size());
+    for (const std::size_t i : {0, 1, 2, 3, 5, 6, 13}) {
+        auto wrong = stream;
+        wrong[i] = 0xff;
+        reject_stream(wrong.data(), wrong.size());
+    }
+    constexpr std::uint8_t before_color[]{'V', 'S', 1, 1, 2, 0};
+    reject_stream(before_color, sizeof before_color);
+    constexpr std::uint8_t no_draw[]{'V', 'S', 1, 1, 1, 0};
+    reject_stream(no_draw, sizeof no_draw);
+    constexpr std::uint8_t unfinished[]{'V', 'S', 1, 3, 1, 0, 2, 0, 1, 1};
+    reject_stream(unfinished, sizeof unfinished);
+    const auto& cyan = vi::rect_stream_cyan;
+    assert(vi::decode_rect_stream(cyan.data(), cyan.size(), draws));
+    assert(draws.count == 1 && draws.draws[0] == vi::RectColor::cyan);
 }

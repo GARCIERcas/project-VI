@@ -153,20 +153,23 @@ struct RectanglePipeline {
     }
 
     void draw(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE view,
-              LONG width, LONG height, bool alternate) const {
+              LONG width, LONG height, const vi::RectDrawList& commands) const {
         const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width),
                                     static_cast<float>(height), 0, 1};
         const D3D12_RECT scissor{0, 0, width, height};
         list->ClearRenderTargetView(view, black.data(), 0, nullptr);
         list->SetGraphicsRootSignature(root.p);
         list->SetPipelineState(state.p);
-        list->SetGraphicsRoot32BitConstants(0, 4, (alternate ? orange : cyan).data(), 0);
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
         list->OMSetRenderTargets(1, &view, FALSE, nullptr);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list->IASetVertexBuffers(0, 1, &vertices);
-        list->DrawInstanced(6, 1, 0, 0);
+        for (std::size_t i = 0; i < commands.count; ++i) {
+            const auto& color = commands.draws[i] == vi::RectColor::orange ? orange : cyan;
+            list->SetGraphicsRoot32BitConstants(0, 4, color.data(), 0);
+            list->DrawInstanced(6, 1, 0, 0);
+        }
     }
 };
 
@@ -249,7 +252,22 @@ D3D12_HEAP_PROPERTIES heap_properties(D3D12_HEAP_TYPE type) {
     return h;
 }
 
+vi::RectDrawList fixture_draws(bool overdraw) {
+    vi::RectDrawList list{};
+    const auto& first = vi::rect_stream_cyan;
+    const auto& second = vi::rect_stream_overdraw;
+    if (!vi::decode_rect_stream(overdraw ? second.data() : first.data(),
+                                overdraw ? second.size() : first.size(), list))
+        throw Failure{"Decode synthetic rectangle draw stream", E_INVALIDARG};
+    return list;
+}
+
 int self_test(const std::uint8_t* packet, std::size_t size) {
+    auto malformed = vi::rect_stream_overdraw;
+    malformed.back() = 0xff; // a bad last draw must invalidate the whole stream
+    vi::RectDrawList rejected{};
+    if (vi::decode_rect_stream(malformed.data(), malformed.size(), rejected) || rejected.count)
+        throw Failure{"Reject invalid synthetic draw stream before D3D12 initialization", E_FAIL};
     Gpu gpu(true);
     RectanglePipeline rectangle(gpu.device.p, packet, size);
     Com<ID3D12Resource> target;
@@ -298,7 +316,7 @@ int self_test(const std::uint8_t* packet, std::size_t size) {
 
     for (bool alternate : {false, true}) {
         gpu.begin();
-        rectangle.draw(gpu.list.p, view, edge, edge, alternate);
+        rectangle.draw(gpu.list.p, view, edge, edge, fixture_draws(alternate));
         gpu.barrier(target.p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         gpu.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         gpu.barrier(target.p, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -318,7 +336,7 @@ int self_test(const std::uint8_t* packet, std::size_t size) {
         readback->Unmap(0, &no_write);
         if (!right) throw Failure{"Compare background and center pixels", E_FAIL};
     }
-    std::puts("PASS: D3D12 WARP drew the synthetic rectangle in both states; pixels verified");
+    std::puts("PASS: D3D12 WARP replayed synthetic color/draw streams; overdraw and background pixels verified");
     return 0;
 }
 
@@ -417,7 +435,7 @@ int window_test(bool warp) {
         if (i >= targets.size()) throw Failure{"Swap-chain buffer index", E_FAIL};
         gpu.begin();
         gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        rectangle.draw(gpu.list.p, handles[i], width, height, state);
+        rectangle.draw(gpu.list.p, handles[i], width, height, fixture_draws(state));
         gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         gpu.submit();
         check(swap->Present(1, 0), "Present");
