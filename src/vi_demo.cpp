@@ -72,17 +72,20 @@ void shader_stage(const char* entry, const char* target, Com<ID3DBlob>& compiled
     check(hr, "Compile Project VI test shader");
 }
 
+vi::HostTriangles require_fixture_geometry(const std::uint8_t* packet, std::size_t count) {
+    vi::HostTriangles triangles{};
+    if (!vi::decode_guest_rect(packet, count, triangles))
+        throw Failure{"Reject invalid synthetic rectangle packet before D3D12 initialization", E_INVALIDARG};
+    return triangles;
+}
+
 struct RectanglePipeline {
     Com<ID3D12RootSignature> root;
     Com<ID3D12PipelineState> state;
     Com<ID3D12Resource> buffer;
     D3D12_VERTEX_BUFFER_VIEW vertices{};
 
-    explicit RectanglePipeline(ID3D12Device* device, const std::uint8_t* packet, std::size_t count) {
-        vi::HostTriangles triangle_list{};
-        if (!vi::decode_guest_rect(packet, count, triangle_list))
-            throw Failure{"Decode synthetic rectangle", E_FAIL};
-
+    explicit RectanglePipeline(ID3D12Device* device, const vi::HostTriangles& triangle_list) {
         D3D12_ROOT_PARAMETER color{};
         color.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         color.Constants.Num32BitValues = 4;
@@ -281,8 +284,9 @@ int self_test(const std::uint8_t* packet, std::size_t size, UINT expected_left =
     vi::RectDrawList rejected{};
     if (vi::decode_rect_stream(malformed.data(), malformed.size(), rejected) || rejected.count)
         throw Failure{"Reject invalid synthetic draw stream before D3D12 initialization", E_FAIL};
+    const auto triangles = require_fixture_geometry(packet, size);
     Gpu gpu(true);
-    RectanglePipeline rectangle(gpu.device.p, packet, size);
+    RectanglePipeline rectangle(gpu.device.p, triangles);
     Com<ID3D12Resource> target;
     Com<ID3D12Resource> readback;
     Com<ID3D12DescriptorHeap> heap;
@@ -418,8 +422,9 @@ int package_test(const wchar_t* root, UINT expected_left) {
 }
 
 int window_test(bool warp) {
+    const auto triangles = require_fixture_geometry(vi::center_rect_packet.data(), vi::center_rect_packet.size());
     Gpu gpu(warp);
-    RectanglePipeline rectangle(gpu.device.p, vi::center_rect_packet.data(), vi::center_rect_packet.size());
+    RectanglePipeline rectangle(gpu.device.p, triangles);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls{};
     cls.hInstance = instance;

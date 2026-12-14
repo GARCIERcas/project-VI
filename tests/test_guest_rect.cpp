@@ -1,6 +1,9 @@
 #include "../src/vi_guest_rect.h"
 
 #include <algorithm>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 
 int main() {
@@ -69,6 +72,27 @@ int main() {
         wrong[i] = 0xff;
         reject_stream(wrong.data(), wrong.size());
     }
+    auto unknown_version = stream;
+    unknown_version[2] = 2;
+    reject_stream(unknown_version.data(), unknown_version.size());
+
+    // Give the parser complete data: the command budget, not truncation,
+    // must reject this stream. Exactly the supported maximum remains valid.
+    const auto ceiling = vi::max_rect_stream_records;
+    std::array<std::uint8_t, 4 + 2 * (ceiling + 1)> over_budget{};
+    over_budget[0] = 'V';
+    over_budget[1] = 'S';
+    over_budget[2] = 1;
+    over_budget[3] = static_cast<std::uint8_t>(ceiling + 1);
+    over_budget[4] = 1;
+    for (std::size_t i = 6; i < over_budget.size(); i += 2)
+        over_budget[i] = 2;
+    reject_stream(over_budget.data(), over_budget.size());
+    over_budget[3] = static_cast<std::uint8_t>(ceiling);
+    vi::RectDrawList limit_draws{};
+    assert(vi::decode_rect_stream(over_budget.data(), over_budget.size() - 2, limit_draws));
+    assert(limit_draws.count == ceiling - 1);
+
     constexpr std::uint8_t before_color[]{'V', 'S', 1, 1, 2, 0};
     reject_stream(before_color, sizeof before_color);
     constexpr std::uint8_t no_draw[]{'V', 'S', 1, 1, 1, 0};
