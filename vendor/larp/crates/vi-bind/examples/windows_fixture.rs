@@ -1,8 +1,8 @@
 // Project VI test only. The companion DLL is built from tests/vi_binding_fixture.c.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
-    use larp_pe::{ImportEntry, ImportModule, ImportSymbol};
-    use std::{ffi::{c_char, c_void}, io, os::windows::ffi::OsStrExt, ptr};
+    use larp_pe::{ImageInfo, ImportEntry, ImportModule, ImportSymbol};
+    use std::{ffi::{c_char, c_void}, fs::File, io::{self, Read}, os::windows::ffi::OsStrExt, ptr};
     use vi_bind::{ImportResolver, PlanError, Provenance, Resolution, plan_required};
 
     const FIXTURE: &str = "vi-binding-fixture.dll";
@@ -83,7 +83,22 @@ mod windows {
                 return Err("missing required export did not reject the entire plan".into());
             }
         }
-        let plan = plan_required(&fixture, &[request(&[KNOWN])], 16)
+        // The companion consumer is parsed from disk but never executed.
+        // This fixture deliberately tests only its own DLL; CRT imports are outside scope.
+        let consumer = std::env::current_exe()?.with_file_name("vi-binding-consumer.exe");
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        File::open(consumer)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT { return Err("fixture consumer is too large".into()); }
+        let info = ImageInfo::parse(&bytes)?;
+        let mut modules = info.imports.into_iter().filter(|m| m.dll.eq_ignore_ascii_case(FIXTURE));
+        let module = modules.next().ok_or("consumer lacks the fixture import")?;
+        if modules.next().is_some() || module.entries.len() != 1 ||
+            !matches!(&module.entries[0].symbol, ImportSymbol::Name { name, .. } if name == KNOWN)
+        {
+            return Err("unexpected consumer import list".into());
+        }
+        let plan = plan_required(&fixture, &[module], info.size_of_image)
             .map_err(|why| format!("known fixture export was not resolved: {why:?}"))?;
         // This is the one ABI checked against the C source we just built.
         // No imported type or guest-provided name controls the call signature.
