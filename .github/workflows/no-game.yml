@@ -32,13 +32,8 @@ jobs:
           $vars = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
           cmd.exe /d /c ('call "{0}" && call build-runtime-tests.cmd && call build-demo.cmd && build\vi-demo.exe --self-test' -f $vars)
           exit $LASTEXITCODE
-      - name: Read a synthetic package from G and draw its command
-        run: |
-          $path = New-Item -ItemType Directory -Path build/fixture
-          $command = [byte[]]@(86,73,1,1,0,0,0,191,0,0,0,63,0,0,0,191,0,0,0,191,0,0,0,63,0,0,0,191)
-          [IO.File]::WriteAllBytes((Join-Path $path.FullName 'rect.vi'), $command)
-          & .\build\vi-demo.exe --package-test $path.FullName
-          exit $LASTEXITCODE
+      - name: Read synthetic packages from G and compare rendered pixels
+        run: python tests/test_demo_output.py build/vi-demo.exe
       - name: Resolve (or reject) imports against the native DLL fixture
         run: |
           rustup toolchain install 1.98.1 --profile minimal

@@ -9,6 +9,7 @@
 #include <d3dcompiler.h>
 #include "vi_guest_rect.h"
 #include "vi_guest_fs.h"
+#include "vi_guest_input.h"
 #include <dxgi1_4.h>
 #include <array>
 #include <cstdio>
@@ -153,20 +154,21 @@ struct RectanglePipeline {
     }
 
     void draw(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE view,
-              LONG width, LONG height, const vi::RectDrawList& commands) const {
+              LONG width, LONG height, LONG split, const vi::RectDrawList& commands) const {
         const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width),
                                     static_cast<float>(height), 0, 1};
-        const D3D12_RECT scissor{0, 0, width, height};
         list->ClearRenderTargetView(view, black.data(), 0, nullptr);
         list->SetGraphicsRootSignature(root.p);
         list->SetPipelineState(state.p);
         list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &scissor);
         list->OMSetRenderTargets(1, &view, FALSE, nullptr);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list->IASetVertexBuffers(0, 1, &vertices);
         for (std::size_t i = 0; i < commands.count; ++i) {
-            const auto& color = commands.draws[i] == vi::RectColor::orange ? orange : cyan;
+            const bool accent = commands.draws[i] == vi::RectColor::orange;
+            const auto& color = accent ? orange : cyan;
+            const D3D12_RECT clip{accent ? split : 0, 0, width, height};
+            list->RSSetScissorRects(1, &clip);
             list->SetGraphicsRoot32BitConstants(0, 4, color.data(), 0);
             list->DrawInstanced(6, 1, 0, 0);
         }
@@ -262,7 +264,18 @@ vi::RectDrawList fixture_draws(bool overdraw) {
     return list;
 }
 
-int self_test(const std::uint8_t* packet, std::size_t size) {
+struct Scene {
+    vi::GuestKeyboard keys;
+    bool alternate = false;
+
+    bool consume_input() noexcept {
+        if (!keys.key(VK_SPACE).pressed) return false;
+        alternate = !alternate;
+        return true;
+    }
+};
+
+int self_test(const std::uint8_t* packet, std::size_t size, UINT expected_left = 2) {
     auto malformed = vi::rect_stream_overdraw;
     malformed.back() = 0xff; // a bad last draw must invalidate the whole stream
     vi::RectDrawList rejected{};
@@ -288,9 +301,9 @@ int self_test(const std::uint8_t* packet, std::size_t size) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
     UINT64 bytes = 0;
     gpu.device->GetCopyableFootprints(&tex, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
-    const UINT64 inside_offset = layout.Offset + 3ull * layout.Footprint.RowPitch + 12;
-    if (bytes > 65536 || layout.Offset > bytes || inside_offset < layout.Offset ||
-        inside_offset > bytes || bytes - inside_offset < 4)
+    const UINT64 pixel_span = UINT64{edge - 1} * layout.Footprint.RowPitch + edge * 4;
+    if (bytes > 65536 || layout.Footprint.RowPitch < edge * 4 ||
+        layout.Offset > bytes || bytes - layout.Offset < pixel_span)
         throw Failure{"Validate readback layout", E_FAIL};
 
     D3D12_RESOURCE_DESC buffer{};
@@ -314,9 +327,28 @@ int self_test(const std::uint8_t* packet, std::size_t size) {
     to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     to.PlacedFootprint = layout;
 
-    for (bool alternate : {false, true}) {
+    Scene scene;
+    constexpr auto repeat = static_cast<std::intptr_t>(1u << 30);
+    struct InputFrame { UINT message; WPARAM key; std::intptr_t flags; bool orange; };
+    const InputFrame frames[]{
+        {WM_SETFOCUS, 0, 0, false},
+        {WM_KEYDOWN, VK_SPACE, 0, true},
+        {WM_KEYDOWN, VK_SPACE, repeat, true},
+        {WM_KILLFOCUS, 0, 0, true},
+        {WM_KEYDOWN, VK_SPACE, 0, true},
+        {WM_SETFOCUS, 0, 0, true},
+        {WM_KEYDOWN, VK_SPACE, repeat, true},
+        {WM_KEYDOWN, VK_SPACE, 0, false},
+        {WM_KEYUP, VK_SPACE, 0, false},
+        {WM_KEYDOWN, VK_SPACE, 0, true},
+    };
+    for (const auto& frame : frames) {
+        scene.keys.begin_frame();
+        scene.keys.observe_windows_message(frame.message, frame.key, frame.flags);
+        scene.consume_input();
         gpu.begin();
-        rectangle.draw(gpu.list.p, view, edge, edge, fixture_draws(alternate));
+        rectangle.draw(gpu.list.p, view, edge, edge, static_cast<LONG>(expected_left + 2),
+                       fixture_draws(scene.alternate));
         gpu.barrier(target.p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         gpu.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         gpu.barrier(target.p, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -327,30 +359,37 @@ int self_test(const std::uint8_t* packet, std::size_t size) {
         void* mapped = nullptr;
         check(readback->Map(0, &read, &mapped), "Map readback buffer");
         const auto* pixels = static_cast<const unsigned char*>(mapped);
-        const std::array<unsigned char, 4> outside{0, 0, 0, 255};
-        const auto* in = pixels + inside_offset;
-        const bool right = std::memcmp(pixels + layout.Offset, outside.data(), outside.size()) == 0 &&
-            in[3] == 255 && (alternate ? (in[0] == 255 && in[1] >= 127 && in[1] <= 128 && in[2] == 0)
-                                        : (in[0] == 0 && in[1] == 255 && in[2] == 255));
+        bool right = true;
+        for (UINT y = 0; y < edge; ++y) {
+            for (UINT x = 0; x < edge; ++x) {
+                const auto* rgba = pixels + layout.Offset + UINT64{y} * layout.Footprint.RowPitch + 4 * x;
+                const bool inside = x >= expected_left && x < expected_left + 4 && y >= 2 && y < 6;
+                const bool color_ok = !inside ? (rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0)
+                    : (frame.orange && x >= expected_left + 2) ? (rgba[0] == 255 && (rgba[1] == 127 || rgba[1] == 128) && rgba[2] == 0)
+                    : (rgba[0] == 0 && rgba[1] == 255 && rgba[2] == 255);
+                if (right && (!color_ok || rgba[3] != 255)) {
+                    std::fprintf(stderr, "Unexpected pixel at (%u,%u): %u,%u,%u,%u\n",
+                        x, y, unsigned(rgba[0]), unsigned(rgba[1]), unsigned(rgba[2]), unsigned(rgba[3]));
+                    right = false;
+                }
+            }
+        }
         const D3D12_RANGE no_write{0, 0};
         readback->Unmap(0, &no_write);
-        if (!right) throw Failure{"Compare background and center pixels", E_FAIL};
+        if (!right) throw Failure{"Compare all synthetic frame pixels", E_FAIL};
     }
-    std::puts("PASS: D3D12 WARP replayed synthetic color/draw streams; overdraw and background pixels verified");
+    std::puts("PASS: D3D12 WARP verified every pixel across ten synthetic input frames");
     return 0;
 }
 
 constexpr LONG width = 640, height = 360;
-bool redraw = true, state = false;
+bool redraw = true;
+Scene window_scene;
 
 LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM w, LPARAM l) {
+    window_scene.keys.observe_windows_message(msg, w, l);
     if (msg == WM_KEYDOWN && w == VK_ESCAPE) {
         DestroyWindow(window);
-        return 0;
-    }
-    if (msg == WM_KEYDOWN && w == VK_SPACE && (static_cast<ULONG_PTR>(l) & (1ull << 30)) == 0) {
-        state = !state;
-        redraw = true;
         return 0;
     }
     if (msg == WM_PAINT) {
@@ -368,14 +407,14 @@ LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(window, msg, w, l);
 }
 
-int package_test(const wchar_t* root) {
+int package_test(const wchar_t* root, UINT expected_left) {
     vi::GuestFs fs;
     DWORD result = fs.open(root);
     if (result != ERROR_SUCCESS) throw Failure{"Open fixture package", HRESULT_FROM_WIN32(result)};
     std::vector<unsigned char> data;
     result = fs.read(L"G:\\rect.vi", vi::rect_packet_size, data);
     if (result != ERROR_SUCCESS) throw Failure{"Read G: fixture packet", HRESULT_FROM_WIN32(result)};
-    return self_test(data.data(), data.size());
+    return self_test(data.data(), data.size(), expected_left);
 }
 
 int window_test(bool warp) {
@@ -424,18 +463,21 @@ int window_test(bool warp) {
     ShowWindow(window, SW_SHOWNORMAL);
     MSG message{};
     for (;;) {
+        window_scene.keys.begin_frame();
         const BOOL status = GetMessageW(&message, nullptr, 0, 0);
         check_win(status != -1, "GetMessageW");
         if (status == 0) return 0;
         TranslateMessage(&message);
         DispatchMessageW(&message);
+        if (window_scene.consume_input()) redraw = true;
         if (!redraw || !IsWindow(window) || IsIconic(window)) continue;
         redraw = false;
         const UINT i = swap->GetCurrentBackBufferIndex();
         if (i >= targets.size()) throw Failure{"Swap-chain buffer index", E_FAIL};
         gpu.begin();
         gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        rectangle.draw(gpu.list.p, handles[i], width, height, fixture_draws(state));
+        rectangle.draw(gpu.list.p, handles[i], width, height, width / 2,
+                       fixture_draws(window_scene.alternate));
         gpu.barrier(targets[i].p, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         gpu.submit();
         check(swap->Present(1, 0), "Present");
@@ -451,8 +493,11 @@ int wmain(int argc, wchar_t** argv) {
         if (argc == 2 && std::wcscmp(argv[1], L"--self-test") == 0)
             return self_test(vi::center_rect_packet.data(), vi::center_rect_packet.size());
         if (argc == 3 && std::wcscmp(argv[1], L"--package-test") == 0)
-            return package_test(argv[2]);
-        std::fputs("usage: vi-demo [--warp | --self-test | --package-test <fixture-folder>]\n", stderr);
+            return package_test(argv[2], 2);
+        if (argc == 4 && std::wcscmp(argv[1], L"--package-test") == 0 &&
+            std::wcscmp(argv[3], L"--expect-shifted") == 0)
+            return package_test(argv[2], 4);
+        std::fputs("usage: vi-demo [--warp | --self-test | --package-test <fixture-folder> [--expect-shifted]]\n", stderr);
         return 2;
     } catch (const Failure& error) {
         std::fprintf(stderr, "%s failed (0x%08lx)\n", error.operation,
