@@ -4,3 +4,4 @@
 /*.obj
 /imports.txt
 __pycache__/
+/vendor/larp/target/

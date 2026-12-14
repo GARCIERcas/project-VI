@@ -1,0 +1,41 @@
+# Upstream record: Larp PE reader
+
+Source: [larpcity/larp](https://github.com/larpcity/larp), stock snapshot
+[`85b5b41a99d7685823ce43854b5f524f3109f536`](https://github.com/larpcity/larp/commit/85b5b41a99d7685823ce43854b5f524f3109f536).
+The repository tag is `v1c2a608-stock-original`; the commit above is the
+actual snapshot we used. Larp is derived from VIctory by Marvisak and
+contributors. Credit also goes to CNF and Larp contributors. See upstream
+credits and the copied GPL-3.0 license in this directory. The imported
+crate is licensed GPL-3.0-or-later as declared by its upstream workspace.
+
+## Exact copy and review record
+
+The original crate's manifest, four source files, and license are unchanged.
+`UPSTREAM.sha256` lists each file, verified against the pinned GitHub files.
+Source and manifest reviewed line by line:
+
+- `crates/larp-pe/Cargo.toml`: 1–15
+- `crates/larp-pe/src/lib.rs`: 1–35
+- `crates/larp-pe/src/layout.rs`: 1–98
+- `crates/larp-pe/src/image.rs`: 1–402
+- `crates/larp-pe/src/implib.rs`: 1–66
+
+The enclosing `Cargo.toml`, reduced `Cargo.lock`, and the example adapter
+are Project VI integration files, not claimed as verbatim copies.
+The reduced lock keeps the relevant upstream dependency versions and
+registry checksums. Registry dependencies were not included in the
+line-by-line source review.
+
+## Purpose and limits
+
+Use this crate for offline metadata inspection only. It does not map
+images, write relocation/import slots, call TLS callbacks, or execute
+a target. Treat the parsed fields as untrusted metadata: PE parsing is
+not proof that an address is safe to call, nor is acceptance a signature
+or authenticity check.
+
+The stock front end and runtime have not been imported. The stock Windows
+loader and image preparation did not pass the verbatim-import gate:
+the title DLL paths and cache staging are not sufficiently confined,
+and stock preparation clears an integrity flag. No game files, original
+executables, prebuilt Larp binary, GPU SDK or cache was included.

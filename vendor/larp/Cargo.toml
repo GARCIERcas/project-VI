@@ -1,0 +1,19 @@
+# Project VI workspace wrapper; upstream crate sources remain unchanged.
+[workspace]
+resolver = "3"
+members = ["crates/larp-pe"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "coff", "archive", "std"] }
+thiserror = "=2.0.21"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

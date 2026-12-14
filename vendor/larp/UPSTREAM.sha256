@@ -1,0 +1,6 @@
+3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  LICENSE
+5a562bca3b86254b2ab711b68b15895781d90f994e1d86cfdd95ca47c55d7409  crates/larp-pe/Cargo.toml
+aaf2aafce04b088342c8801526027ef609cb4213a48c71fd356a64188b843316  crates/larp-pe/src/image.rs
+8410622e1ed12bb0a3ca2c0e30c7f0be1bce329621ac4899730a2cc70d7763e5  crates/larp-pe/src/implib.rs
+1028553bcdec358c17cb4ec17a4516d891433b9d33c29a90a7a9e9b4236ab635  crates/larp-pe/src/layout.rs
+ab681008bf8187a1e85aec2a65dff730db69dbfbb8a708253eb2896615fca1ce  crates/larp-pe/src/lib.rs
