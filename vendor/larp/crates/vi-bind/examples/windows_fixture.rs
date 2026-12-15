@@ -2,12 +2,13 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
     use larp_pe::{ImageInfo, ImportEntry, ImportModule, ImportSymbol};
-    use std::{ffi::{c_char, c_void}, fs::File, io::{self, Read}, os::windows::ffi::OsStrExt, ptr};
+    use std::{cell::RefCell, ffi::{c_char, c_void}, fs::File, io::{self, Read}, os::windows::ffi::OsStrExt, ptr};
     use vi_bind::{ImportResolver, PlanError, Provenance, Resolution, plan_required};
 
     const FIXTURE: &str = "vi-binding-fixture.dll";
     const KNOWN: &str = "ViFixtureAdd";
     const DECLARED_BUT_ABSENT: &str = "ViFixtureMissing";
+    const DISALLOWED: &str = "ViFixtureNotAllowed";
     const DLL_LOAD_DIR: u32 = 0x100;
     const SYSTEM32: u32 = 0x800;
 
@@ -19,7 +20,17 @@ mod windows {
         fn FreeLibrary(module: *mut c_void) -> i32;
     }
 
-    struct Fixture(*mut c_void);
+    #[derive(Debug, PartialEq, Eq)]
+    enum Lookup {
+        Resolved,
+        MissingExport,
+        RejectedByAllowlist,
+    }
+
+    struct Fixture {
+        module: *mut c_void,
+        lookups: RefCell<Vec<Lookup>>,
+    }
 
     impl Fixture {
         fn load_from_test_build() -> io::Result<Self> {
@@ -30,14 +41,14 @@ mod windows {
             let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
             // The NUL-terminated full path lives through the call; no argument selects a DLL.
             let module = unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), DLL_LOAD_DIR | SYSTEM32) };
-            if module.is_null() { Err(io::Error::last_os_error()) } else { Ok(Self(module)) }
+            if module.is_null() { Err(io::Error::last_os_error()) } else { Ok(Self { module, lookups: RefCell::new(Vec::new()) }) }
         }
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
             // The owned handle came from LoadLibraryExW.
-            let _ = unsafe { FreeLibrary(self.0) };
+            let _ = unsafe { FreeLibrary(self.module) };
         }
     }
 
@@ -50,12 +61,21 @@ mod windows {
             let name = match name.as_str() {
                 KNOWN => c"ViFixtureAdd",
                 DECLARED_BUT_ABSENT => c"ViFixtureMissing",
-                _ => return Resolution::Missing,
+                _ => {
+                    self.lookups.borrow_mut().push(Lookup::RejectedByAllowlist);
+                    return Resolution::Missing;
+                }
             };
             // Only the two documented fixture names are passed to Windows, with the module held.
-            match unsafe { GetProcAddress(self.0, name.as_ptr()) } {
-                Some(export) => Resolution::Found { address: export as usize, provenance: Provenance::Title },
-                None => Resolution::Missing,
+            match unsafe { GetProcAddress(self.module, name.as_ptr()) } {
+                Some(export) => {
+                    self.lookups.borrow_mut().push(Lookup::Resolved);
+                    Resolution::Found { address: export as usize, provenance: Provenance::Title }
+                }
+                None => {
+                    self.lookups.borrow_mut().push(Lookup::MissingExport);
+                    Resolution::Missing
+                }
             }
         }
     }
@@ -75,13 +95,28 @@ mod windows {
             return Err("this fixture does not accept paths or arguments".into());
         }
         let fixture = Fixture::load_from_test_build()?;
-        for name in [DECLARED_BUT_ABSENT, "not-allowed"] {
-            if !matches!(
-                plan_required(&fixture, &[request(&[KNOWN, name])], 24),
-                Err(PlanError::Missing { .. })
-            ) {
-                return Err("missing required export did not reject the entire plan".into());
+        for (name, reason, diagnostic) in [
+            (DECLARED_BUT_ABSENT, Lookup::MissingExport, "missing required fixture export"),
+            (DISALLOWED, Lookup::RejectedByAllowlist, "disallowed required fixture export"),
+        ] {
+            fixture.lookups.borrow_mut().clear();
+            let module = request(&[KNOWN, name]);
+            let expected = PlanError::Missing {
+                dll: module.dll.clone(),
+                symbol: module.entries[1].symbol.clone(),
+            };
+            // The first import really resolved. The plan must still return only
+            // the exact failing entry, not a partial vector of earlier bindings.
+            match plan_required(&fixture, &[module], 24) {
+                Err(actual) if actual == expected => {}
+                result => return Err(format!("{diagnostic} did not reject the entire plan: {result:?}").into()),
             }
+            // The generic resolver ABI returns Missing for both cases. This
+            // fixture traces the distinction at its own allowlist boundary.
+            if fixture.lookups.borrow().as_slice() != [Lookup::Resolved, reason] {
+                return Err(format!("{diagnostic}: unexpected resolver path: {:?}", fixture.lookups.borrow()).into());
+            }
+            println!("PASS: {diagnostic} {FIXTURE}!{name}; no partial plan");
         }
         // The companion consumer is parsed from disk but never executed.
         // This fixture deliberately tests only its own DLL; CRT imports are outside scope.

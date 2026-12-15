@@ -62,5 +62,7 @@ jobs:
           $vars = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
           cmd.exe /d /c ('call "{0}" && call build-lifecycle.cmd && call build-host-clock.cmd' -f $vars)
           exit $LASTEXITCODE
+      - name: Verify direct DLL dependencies of native C and C++ fixtures
+        run: python tests/test_native_dependencies.py build/rust/debug/examples/title_imports.exe
       - name: Verify the MVP evidence checker
         run: python tests/test_mvp_gate.py --self-test
