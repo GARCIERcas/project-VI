@@ -44,6 +44,14 @@ jobs:
           $vars = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
           cmd.exe /d /c ('call "{0}" && call build-bind-fixture.cmd' -f $vars)
           exit $LASTEXITCODE
+      - name: Inspect ordinary and delayed PE imports without loading fixtures
+        run: |
+          cargo +1.98.1 build --locked --target-dir build/rust --manifest-path vendor/larp/Cargo.toml -p larp-pe --example title_imports --example title_plan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_larp_imports.py build/rust/debug/examples/title_imports.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_title_plan.py build/rust/debug/examples/title_plan.exe
+          exit $LASTEXITCODE
       - name: Convert synthetic Xbox-style texture layouts on the CPU
         run: cargo +1.98.1 test --locked --target-dir build/rust --manifest-path vendor/larp/Cargo.toml -p vi-texture
       - name: Test DLL lifecycle and the host clock

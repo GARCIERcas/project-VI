@@ -35,6 +35,18 @@ class PlanTests(unittest.TestCase):
             for value in ("../title.exe", "/title.exe", "C:title.exe", "NUL.exe"):
                 self.assertEqual(self.invoke(root, value).returncode, 1, value)
 
+    def test_present_delay_dependency_is_discovered_without_loading(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "title.exe").write_bytes(pe_metadata())
+            (root / "D3D12_X.DLL").write_bytes(pe_metadata())
+            result = self.invoke(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"title.exe"\tdelay\t"d3d12_x.dll"\tlocal-candidate\t1', result.stdout)
+        self.assertIn('"d3d12_x.dll"\tdirect\t"kernel32.dll"\tneeds-resolver\t1',
+                      result.stdout)
+        self.assertIn("ok: 2 images inspected;", result.stdout)
+
     def test_invalid_candidate_stops_plan(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
