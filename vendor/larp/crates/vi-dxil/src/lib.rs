@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! CPU-only structural metadata for a single DXIL program part, not a DXBC
-//! container, LLVM validator, signature verifier or shader execution API.
+//! CPU-only structural metadata for a DXIL program or DXBC container.
+//! Not an LLVM validator, signature verifier or shader execution API.
 #![forbid(unsafe_code)]
 #[cfg(not(target_arch = "x86_64"))]
 compile_error!("the vendored DXIL parser is only supported on x64");
@@ -15,17 +15,39 @@ const HEADER_BYTES: usize = 24;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShaderError {
     TooLarge,
+    NotDxbc,
     Malformed(&'static str),
 }
 
-mod dxbc {
-    pub(crate) fn u32_at(data: &[u8], at: usize) -> Result<u32, super::ShaderError> {
-        at.checked_add(4)
-            .and_then(|end| data.get(at..end))
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u32::from_le_bytes)
-            .ok_or(super::ShaderError::Malformed("truncated DXIL header"))
+#[allow(dead_code)]
+#[path = "../../larp-shader/src/dxbc.rs"]
+mod dxbc;
+
+pub const MAX_CONTAINER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Inspect one standalone 1.0 container. No digest or bitcode verification.
+pub fn inspect_container(bytes: &[u8]) -> Result<Metadata, ShaderError> {
+    if bytes.len() > MAX_CONTAINER_BYTES {
+        return Err(ShaderError::TooLarge);
     }
+    let mut container = dxbc::Container::parse(bytes)?;
+    if container.version != (1, 0) || container.size != bytes.len() {
+        return Err(ShaderError::Malformed("unsupported DXBC version or size"));
+    }
+    // Stock bounds part count to 256 and each body to the input on x64.
+    let mut end = 32 + 4 * container.parts.len();
+    container.parts.sort_unstable_by_key(|p| p.offset);
+    let mut program = None;
+    for part in container.parts {
+        if part.offset < end {
+            return Err(ShaderError::Malformed("overlapping part"));
+        }
+        end = part.offset + 8 + part.data.len();
+        if part.fourcc == dxbc::FourCC::DXIL && program.replace(part.data).is_some() {
+            return Err(ShaderError::Malformed("multiple DXIL parts"));
+        }
+    }
+    inspect(program.ok_or(ShaderError::Malformed("missing DXIL part"))?)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,5 +158,58 @@ mod tests {
             f[offset] = 0;
             assert!(matches!(inspect(&f), Err(ShaderError::Malformed(_))));
         }
+    }
+
+    fn container() -> [u8; 84] {
+        let mut b = [0; 84];
+        b[..4].copy_from_slice(b"DXBC");
+        put(&mut b, 20, 1);
+        put(&mut b, 24, 84);
+        put(&mut b, 28, 2);
+        put(&mut b, 32, 48);
+        put(&mut b, 36, 40);
+        b[40..44].copy_from_slice(b"STAT");
+        b[48..52].copy_from_slice(b"DXIL");
+        put(&mut b, 52, 28);
+        b[56..].copy_from_slice(&fixture());
+        b
+    }
+
+    #[test]
+    fn integrates_out_of_order_parts() {
+        assert_eq!(inspect_container(&container()).unwrap(), inspect(&fixture()).unwrap());
+        let mut b = container();
+        b[56 + 8] = 0;
+        assert!(inspect_container(&b).is_err());
+    }
+
+    #[test]
+    fn accepts_disjoint_unaligned_parts() {
+        let mut b = container().to_vec();
+        b.insert(48, 0);
+        put(&mut b, 24, 85);
+        put(&mut b, 32, 49);
+        assert_eq!(inspect_container(&b).unwrap(), inspect(&fixture()).unwrap());
+    }
+
+    #[test]
+    fn rejects_ambiguous_containers() {
+        let original = container();
+        for n in 0..original.len() {
+            assert!(inspect_container(&original[..n]).is_err());
+        }
+        for (pos, value) in [(0, 0), (20, 2), (24, 80), (28, 257), (32, u32::MAX),
+                             (36, 16), (36, 41), (36, 48), (44, 4), (52, u32::MAX)] {
+            let mut b = original;
+            put(&mut b, pos, value);
+            assert!(inspect_container(&b).is_err(), "{pos}: {value}");
+        }
+        let mut b = original;
+        b[40..44].copy_from_slice(b"DXIL");
+        assert_eq!(inspect_container(&b), Err(ShaderError::Malformed("multiple DXIL parts")));
+        b[40..44].copy_from_slice(b"STAT");
+        b[48..52].copy_from_slice(b"STAT");
+        assert_eq!(inspect_container(&b), Err(ShaderError::Malformed("missing DXIL part")));
+        assert_eq!(inspect_container(&vec![0; MAX_CONTAINER_BYTES + 1]), Err(ShaderError::TooLarge));
     }
 }

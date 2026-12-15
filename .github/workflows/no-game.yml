@@ -63,6 +63,12 @@ jobs:
         run: cargo +1.98.1 test --locked --target-dir build/rust --manifest-path vendor/larp/Cargo.toml -p vi-texture
       - name: Inspect bounded synthetic DXIL headers without loading shaders
         run: cargo +1.98.1 test --locked --target-dir build/rust --manifest-path vendor/larp/Cargo.toml -p vi-dxil
+      - name: Check shader container inspector over standard input
+        run: |
+          cargo +1.98.1 build --offline --locked --target-dir build/rust --manifest-path vendor/larp/Cargo.toml -p vi-dxil --example inspect_container
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_shader_inspect.py build/rust/debug/examples/inspect_container.exe
+          exit $LASTEXITCODE
       - name: Test DLL lifecycle and the host clock
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
