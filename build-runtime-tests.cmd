@@ -1,5 +1,6 @@
 @echo off
-setlocal
+setlocal EnableExtensions
+set "ERRORLEVEL="
 cd /d "%~dp0" || exit /b 1
 where cl.exe >nul 2>nul || (
   echo Open an x64 Visual Studio Native Tools Command Prompt, then rerun this script.
@@ -13,16 +14,16 @@ cl.exe /nologo /std:c++17 /EHsc /W4 /WX /O2 /MT /Fo:build\test_guest_input.obj /
 call build-worker.cmd || exit /b 1
 echo [test] read-only guest filesystem
 build\test_guest_fs.exe %*
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 echo [test] synthetic rectangle decoder
 build\test_guest_rect.exe
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 echo [test] keyboard focus reducer
 build\test_guest_input.exe
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 echo [test] own worker normal exit
 build\vi-worker.exe
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 echo [test] own worker timeout
 build\vi-worker.exe --check-timeout
 exit /b %errorlevel%
