@@ -5,6 +5,14 @@ where cl.exe >nul 2>nul || (
   echo Open an x64 Visual Studio Native Tools Command Prompt, then rerun this script.
   exit /b 1
 )
+where cargo.exe >nul 2>nul || (
+  echo Cargo was not found. Install Rust with rustup.
+  exit /b 1
+)
+cargo +1.98.1 --version || (
+  echo Rust toolchain 1.98.1 is required. Install it with rustup.
+  exit /b 1
+)
 if not exist build mkdir build || exit /b 1
 cargo +1.98.1 test --locked --target-dir build\rust --manifest-path vendor\larp\Cargo.toml -p vi-bind || exit /b 1
 cargo +1.98.1 build --locked --target-dir build\rust --manifest-path vendor\larp\Cargo.toml -p vi-bind --example windows_fixture || exit /b 1

@@ -24,6 +24,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git checkout --detach FETCH_HEAD
           exit $LASTEXITCODE
+      - name: Verify source-only checkout and build tools
+        run: |
+          Get-Command python, rustup, cargo -ErrorAction Stop | Out-Null
+          python --version
+          if ($LASTEXITCODE -ne 0) { throw "Python did not start: exit $LASTEXITCODE" }
+          python tests/test_source_tree.py
+          exit $LASTEXITCODE
       - name: Build and verify runtime fixtures and D3D12 pixels on Windows
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

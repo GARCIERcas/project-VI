@@ -5,3 +5,8 @@
 /imports.txt
 __pycache__/
 /vendor/larp/target/
+*.dll
+*.exe
+*.obj
+*.lib
+*.pdb
