@@ -19,7 +19,7 @@ def present(value):
 
 def evaluate(raw):
     raw = raw if isinstance(raw, dict) else {}
-    version_ok = type(raw.get("schema_version")) is int and raw["schema_version"] == 1
+    version_ok = type(raw.get("schema_version")) is int and raw["schema_version"] == 2
     stages = {}
     for stage, (kind, observations) in _SCHEMAS.items():
         record = raw.get(stage)
@@ -40,6 +40,14 @@ def evaluate(raw):
             if stage == "authorized_title":
                 if record.get("synthetic") is not False:
                     issues.append("real_execution_not_indicated")
+                frames = record.get("presented_game_frames")
+                duration = record.get("measurement_duration_ms")
+                if type(frames) is not int or frames < 1:
+                    issues.append("invalid_presented_game_frames")
+                if type(duration) is not int or duration < 5000:
+                    issues.append("invalid_measurement_duration_ms")
+                elif type(frames) is int and frames > 0 and frames * 1000 < duration * 2:
+                    issues.append("below_2_fps")
                 for field in ("authorization_ref", "review_ref", "title_id"):
                     if not present(record.get(field)):
                         issues.append("missing_" + field)
@@ -66,30 +74,43 @@ class GateTests(unittest.TestCase):
             "evidence_sha256": "b" * 64, "authorization_ref": "mock-auth",
             "review_ref": "mock-review", "title_id": "mock-title",
             "frame_observed": True, "input_response_observed": True,
+            "presented_game_frames": 10, "measurement_duration_ms": 5000,
         }
 
     def test_synthetic_cannot_clear_title_gate(self):
-        result = evaluate({"schema_version": 1, "windows_synthetic": self.synthetic})
+        result = evaluate({"schema_version": 2, "windows_synthetic": self.synthetic})
         self.assertEqual(result["stages"]["windows_synthetic"]["result"], "pass")
         self.assertEqual(result["stages"]["authorized_title"]["result"], "block")
         self.assertEqual(result["result"], "block")
 
     def test_synthetic_title_is_rejected(self):
-        result = evaluate({"schema_version": 1, "authorized_title": dict(self.title, synthetic=True)})
+        result = evaluate({"schema_version": 2, "authorized_title": dict(self.title, synthetic=True)})
         self.assertIn("real_execution_not_indicated",
                       result["stages"]["authorized_title"]["reasons"])
 
     def test_requires_both_observations_and_authorization(self):
         self.title.update(input_response_observed=1, authorization_ref="")
-        result = evaluate({"schema_version": 1, "authorized_title": self.title})
+        result = evaluate({"schema_version": 2, "authorized_title": self.title})
         self.assertEqual(result["stages"]["authorized_title"]["reasons"],
                          ["missing_input_response_observed", "missing_authorization_ref"])
 
     def test_complete_metadata_is_not_independent_verification(self):
-        result = evaluate({"schema_version": 1, "windows_synthetic": self.synthetic,
+        result = evaluate({"schema_version": 2, "windows_synthetic": self.synthetic,
                            "authorized_title": self.title})
         self.assertEqual(result["result"], "pass")
         self.assertEqual(result["basis"], "submitted_metadata_only_not_independently_verified")
+
+    def test_frame_rate_requires_measured_game_frames(self):
+        for changes, reason in [
+            ({"presented_game_frames": 9}, "below_2_fps"),
+            ({"presented_game_frames": True}, "invalid_presented_game_frames"),
+            ({"measurement_duration_ms": 4999}, "invalid_measurement_duration_ms"),
+            ({"measurement_duration_ms": 5001}, "below_2_fps"),
+        ]:
+            with self.subTest(changes=changes):
+                result = evaluate({"schema_version": 2,
+                                   "authorized_title": dict(self.title, **changes)})
+                self.assertIn(reason, result["stages"]["authorized_title"]["reasons"])
 
     def test_invalid_schema_blocks(self):
         result = evaluate({"schema_version": True, "windows_synthetic": self.synthetic,

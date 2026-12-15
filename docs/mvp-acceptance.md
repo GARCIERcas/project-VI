@@ -9,12 +9,19 @@ The gate does **not** operate a console, retrieve a title, execute an image, loo
 
 ## Evidence fields
 
-The top-level object must contain `"schema_version": 1` and separate objects for the two stages.
+The top-level object must contain `"schema_version": 2` and separate objects for the two stages.
 
 | Stage key | Required values |
 |---|---|
 | `windows_synthetic` | `kind: "windows_x64"`, `synthetic: true`, `exit_observed: true`, `timeout_observed: true` |
 | `authorized_title` | `kind: "authorized_xbox_title"`, `synthetic: false`, `frame_observed: true`, `input_response_observed: true`, nonblank `title_id`, `authorization_ref`, `review_ref` |
+
+The title stage also requires integer `presented_game_frames` and
+`measurement_duration_ms`. Count frames actually rendered by the game and
+presented over one continuous interval of at least five seconds during the
+same run as the input observation. Do not count repeated compositor
+presentations or interpolated frames. The average must be at least 2 FPS.
+The gate checks the recorded ratio; the reviewer must verify the recording.
 
 Both stages require a nonblank `run_id` and the lowercase 64-character SHA-256 of their actual evidence in `evidence_sha256`. Keep underlying evidence in the authorized test environment; the JSON should carry reference identifiers, not credentials, console files, images, or private logs.
 
