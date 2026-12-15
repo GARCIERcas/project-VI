@@ -6,3 +6,4 @@ aaf2aafce04b088342c8801526027ef609cb4213a48c71fd356a64188b843316  crates/larp-pe
 ab681008bf8187a1e85aec2a65dff730db69dbfbb8a708253eb2896615fca1ce  crates/larp-pe/src/lib.rs
 a94b75746eaea5ab7ac044312d71432f4f003ea174153cd96832f12e5c98104e  crates/larp-loader/src/resolve.rs
 228f294ee1088add3a4e05db86e7a22e6530b0d0165d3111864f7782056a9434  crates/larp-formats/src/texture.rs
+f7dca714435bc40f71190644a7ff9a2458a7a497e8626acb28fde17e6bf8fa99  crates/larp-shader/src/dxil.rs

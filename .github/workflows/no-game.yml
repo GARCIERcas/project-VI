@@ -54,6 +54,8 @@ jobs:
           exit $LASTEXITCODE
       - name: Convert synthetic Xbox-style texture layouts on the CPU
         run: cargo +1.98.1 test --locked --target-dir build/rust --manifest-path vendor/larp/Cargo.toml -p vi-texture
+      - name: Inspect bounded synthetic DXIL headers without loading shaders
+        run: cargo +1.98.1 test --locked --target-dir build/rust --manifest-path vendor/larp/Cargo.toml -p vi-dxil
       - name: Test DLL lifecycle and the host clock
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

@@ -88,5 +88,9 @@ dependencies = [
 ]
 
 [[package]]
+name = "vi-dxil"
+version = "0.1.0"
+
+[[package]]
 name = "vi-texture"
 version = "0.1.0"

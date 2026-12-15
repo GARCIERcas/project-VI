@@ -61,3 +61,15 @@ not call. In particular, upstream linear MSAA is not valid for this use:
 the linear size calculation does not account for sampling. This is
 synthetic coverage of texture memory layout, not a graphics API adapter
 and not evidence of in-game texture rendering.
+
+## Exact copy: DXIL program header reader
+
+`crates/larp-shader/src/dxil.rs` lines 1–132 were reviewed manually and
+copied unchanged from the pinned snapshot above (Git blob
+`8da36be7cc855caea3ba1e83404ecb864b20affe`). It inherits the upstream
+GPL-3.0-or-later license. The other shader crate modules are not included.
+
+The Project VI `vi-dxil` wrapper supplies narrow reader/error interfaces and
+exposes only bounded header metadata on x64. Xbox marker flags are hints,
+not an authenticity or compatibility check. It does not interpret bitcode,
+verify signatures, rewrite shaders, or submit anything to a GPU.
