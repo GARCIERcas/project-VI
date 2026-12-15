@@ -1,0 +1,15 @@
+[package]
+name = "vi-hle"
+description = "Explicit Project VI HLE exports for selected console ABI calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+larp-pe = { path = "../larp-pe" }
+vi-bind = { path = "../vi-bind" }
+
+[lints]
+workspace = true

@@ -92,5 +92,13 @@ name = "vi-dxil"
 version = "0.1.0"
 
 [[package]]
+name = "vi-hle"
+version = "0.1.0"
+dependencies = [
+ "larp-pe",
+ "vi-bind",
+]
+
+[[package]]
 name = "vi-texture"
 version = "0.1.0"

@@ -1,7 +1,7 @@
 # Project VI workspace wrapper; upstream crate sources remain unchanged.
 [workspace]
 resolver = "3"
-members = ["crates/larp-pe", "crates/vi-bind", "crates/vi-dxil", "crates/vi-texture"]
+members = ["crates/larp-pe", "crates/vi-bind", "crates/vi-dxil", "crates/vi-texture", "crates/vi-hle"]
 
 [workspace.package]
 version = "0.1.0"

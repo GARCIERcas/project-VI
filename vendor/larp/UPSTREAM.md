@@ -88,3 +88,36 @@ requires version 1.0, exact size, disjoint part headers
 outside the table and exactly one DXIL program (4 MiB limit). Other
 parts remain opaque. Digest, bitcode semantics and provenance are not
 verified. The example reads bounded stdin only and never opens a path.
+
+## Exact copy: HLE export registry; narrowed CPU heap
+
+`crates/larp-hle/src/registry.rs` lines 1–63 were reviewed manually and
+copied unchanged from the pinned snapshot, blob
+`ddacc2a2e1b8b448b43820b9a3ca73a3b9744ea6`, GPL-3.0-or-later.
+This is a table of named exports, not the Windows registry. Its dependencies
+are the standard library and local module definitions. No system data,
+user paths, networking, build scripts or procedural macros in this file.
+The vi-hle adapter restricts it to the exact xmem.dll basename (ASCII
+case-insensitive) and two case-sensitive symbol names; no wildcard DLLs,
+ordinals, fallback to host DLLs or missing-export stubs.
+
+`crates/vi-hle/src/xmem.rs` borrows the stock alignment shift and rule
+(`crates/larp-hle/src/modules/xmem.rs` lines 215–227; exact constant and
+expression at 217 and 225). Source blob
+`ee4192223db6cb2194a20bcacd92fa9fbe137d85`, SHA-256
+`aa5f77ed093cd1a54654bf023a6851caf0630e145edd099e1f8e7c575ea110d5`,
+GPL-3.0-or-later. Stock default allocation/free implementation and their
+adjacent code were inspected for the transfer, not retained: the stock free
+expects metadata before the input pointer, and includes a 32-bit address
+path. The new implementation has no header reads, guest hooks, GPU memory
+or VirtualAlloc and retains no external dependency beyond existing
+workspace crates. It returns null for unsupported attributes or exhaustion.
+Free requires an exact live address and the original attributes. As with
+ordinary allocators, pointers must not be used after free; reuse of an
+address cannot distinguish earlier owners. This is not a sandbox or proof
+of the game's actual XMem behavior.
+
+Stock `xg.rs` swizzle suggestion was excluded: upstream documents it as a
+heuristic, and its suggested layouts are not generally handled by the
+current texture adapter. The title-specific loader and broad HLE remain
+outside the transfer.
